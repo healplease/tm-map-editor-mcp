@@ -25,6 +25,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from mcp.server.fastmcp import FastMCP
+from mcp.types import PromptMessage, TextContent
 
 # ---------------------------------------------------------------------------
 # Logging — always write to stderr so stdout is clean for stdio MCP transport
@@ -120,7 +121,7 @@ async def _lifespan(server: FastMCP):
     log.info("Connecting to Trackmania at %s:%d …", GAME_HOST, GAME_PORT)
     try:
         reader, writer = await asyncio.wait_for(
-            asyncio.open_connection(GAME_HOST, GAME_PORT),
+            asyncio.open_connection(GAME_HOST, GAME_PORT, limit=4 * 1024 * 1024),  # 4 MB
             timeout=CONNECT_TIMEOUT,
         )
         _game = GameClient(reader=reader, writer=writer)
@@ -156,6 +157,88 @@ mcp = FastMCP(
 
 
 # ---------------------------------------------------------------------------
+# Prompt: map_building_guide
+# Agents should call this before starting any map-building session to load
+# the coordinate system, block naming rules, and recommended workflow.
+# ---------------------------------------------------------------------------
+
+_GUIDE = """\
+# Trackmania 2020 Map Editor — Agent Guide
+
+## Coordinate System
+- X / Z : horizontal plane. Each integer step = 32 game units.
+  - X increases East (+X), Z increases South (+Z).
+- Y     : vertical. Each integer step = 8 game units.
+  - Y = 9 is the default ground level for a standard 48-block map.
+  - Y < 9 is underground; Y > 9 is elevated.
+- All coordinates are non-negative integers.
+
+## Direction Enum
+| Value | Name  | Block "front" faces |
+|-------|-------|---------------------|
+|   0   | North | −Z (the block runs along +Z) |
+|   1   | East  | +X (the block runs along +X) |
+|   2   | South | +Z (the block runs along −Z) |
+|   3   | West  | −X (the block runs along −X) |
+
+**Road blocks extend along their facing axis.**
+A RoadTechStraight with direction=0 (North) runs along the Z axis.
+Use direction=1 (East) to make it run along X.
+
+Start and Finish gates face the direction the *car approaches from*:
+- If the car drives in the +Z direction (South), both gates need direction=0 (North)
+  so the car passes through them heading away from the gate's "front".
+
+## Required Workflow
+1. **get_available_blocks()** — always call first to confirm block names.
+2. **get_map_state()** — check what is already on the map and the grid size.
+3. Every valid map needs exactly one RoadTechStart and one RoadTechFinish.
+4. Place 3–5 blocks, then call get_map_state() to verify before continuing.
+5. Call save_map() periodically and always after finishing.
+
+## Common Block Names
+| Name | Description |
+|------|-------------|
+| RoadTechStart | Start gate (mandatory, one per map) |
+| RoadTechFinish | Finish gate (mandatory, one per map) |
+| RoadTechCheckpoint | Checkpoint gate |
+| RoadTechMultilap | Multilap gate |
+| RoadTechStraight | Straight, 1 block |
+| RoadTechStraightX2 | Straight, 2 blocks |
+| RoadTechStraightX4 | Straight, 4 blocks |
+| RoadTechCurve1 | Tight 90° turn |
+| RoadTechCurve2 | Medium 90° turn |
+| RoadTechCurve3 | Wide 90° turn |
+| RoadTechSlope2Start | Slope start (uphill) |
+| RoadTechSlope2End | Slope end (top) |
+| RoadTechSlope2Straight | Straight slope |
+| RoadTechBankLeft | Banked left |
+| RoadTechBankRight | Banked right |
+
+## Common Mistakes
+- **Wrong Y**: Ground is Y=9. Y=0 or Y=1 places blocks underground.
+- **Wrong gate direction**: Start/Finish direction = the direction the car *comes from*
+  (opposite of the direction of travel).
+- **Block not found**: Names are case-sensitive. Always verify with get_available_blocks().
+- **Overlapping blocks**: Call remove_block() first if replacing an existing block.
+- **Connecting curves**: A curve must share an endpoint face with the road it connects to.
+"""
+
+
+@mcp.prompt()
+def map_building_guide() -> list[PromptMessage]:
+    """Load the complete coordinate system, block naming rules, direction conventions,
+    and recommended workflow for building Trackmania 2020 maps with this MCP server.
+    Call this at the start of every map-building session."""
+    return [
+        PromptMessage(
+            role="user",
+            content=TextContent(type="text", text=_GUIDE),
+        )
+    ]
+
+
+# ---------------------------------------------------------------------------
 # Tool: place_block
 # ---------------------------------------------------------------------------
 
@@ -170,13 +253,15 @@ async def place_block(
     """Place a block in the Trackmania map editor at the given grid position.
 
     Args:
-        block_name: Internal block ID, e.g. "RoadTechStraight", "StartLine".
+        block_name: Internal block ID, e.g. "RoadTechStraight".
                     Call get_available_blocks() for the full list.
         x:          Grid X coordinate (each step = 32 game units, east).
         y:          Grid Y coordinate (each step = 8 game units, up).
                     Y=9 is the default ground level.
         z:          Grid Z coordinate (each step = 32 game units, south).
         direction:  Facing direction: 0=North(−Z), 1=East(+X), 2=South(+Z), 3=West(−X).
+                    For RoadTechStart / RoadTechFinish this is the direction the car
+                    *approaches from* (opposite of the direction of travel).
                     Default is 0 (North).
 
     Returns:

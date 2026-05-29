@@ -60,7 +60,9 @@ Block names are **case-sensitive** internal IDs used by the game engine.
 | `RoadTechStraight` | Straight road, 1 block long |
 | `RoadTechStraightX2` | Straight road, 2 blocks long |
 | `RoadTechStraightX4` | Straight road, 4 blocks long |
-| `RoadTechCurve2` | 90° curve (1 block radius) |
+| `RoadTechCurve1` | Tight 90° curve |
+| `RoadTechCurve2` | 90° curve (medium radius) |
+| `RoadTechCurve3` | 90° curve (large radius) |
 | `RoadTechSlope2Start` | Uphill ramp start |
 | `RoadTechSlope2End` | Uphill ramp end (top) |
 | `RoadTechSlope2Straight` | Straight slope section |
@@ -83,12 +85,10 @@ Block names are **case-sensitive** internal IDs used by the game engine.
 
 | Name | Description |
 |------|-------------|
-| `StartLine` | Mandatory start gate (place first) |
-| `FinishLine` | Mandatory finish gate |
-| `Checkpoint` | Checkpoint gate |
-| `Turbo` | Speed boost pad |
-| `TurboRamp` | Ramp with boost |
-| `Bumper` | Wall bumper |
+| `RoadTechStart` | Mandatory start gate (place first) |
+| `RoadTechFinish` | Mandatory finish gate |
+| `RoadTechCheckpoint` | Checkpoint gate |
+| `RoadTechMultilap` | Multilap gate |
 
 ### Platform / Decoration
 
@@ -113,11 +113,11 @@ Block names are **case-sensitive** internal IDs used by the game engine.
 ### Example: straight road segment
 
 ```
-place_block("StartLine",       5, 9,  5, direction=0)
+place_block("RoadTechStart",    5, 9,  5, direction=0)
 place_block("RoadTechStraight", 5, 9,  6, direction=0)
 place_block("RoadTechStraight", 5, 9,  7, direction=0)
 place_block("RoadTechStraight", 5, 9,  8, direction=0)
-place_block("FinishLine",       5, 9,  9, direction=0)
+place_block("RoadTechFinish",   5, 9,  9, direction=0)
 ```
 
 ### Example: 90° left turn after a straight

@@ -32,7 +32,7 @@ namespace Commands {
         if      (action == "place_block")         return BlockOps::PlaceBlock(id, params, editor);
         else if (action == "remove_block")         return BlockOps::RemoveBlock(id, params, editor);
         else if (action == "get_map_state")        return MapState::GetMapState(id, editor);
-        else if (action == "get_available_blocks") return BlockInventory::GetAvailableBlocks(id);
+        else if (action == "get_available_blocks") return BlockInventory::GetAvailableBlocks(id, editor);
         else if (action == "save_map")             return DoSaveMap(id, editor);
         else                                       return MakeError(id, "Unknown action: " + action);
     }
@@ -64,9 +64,7 @@ namespace Commands {
     // save_map implementation
     // -----------------------------------------------------------------------
     string DoSaveMap(const string&in id, CGameCtnEditorFree@ editor) {
-        // The editor exposes MapSave() in the Openplanet API.
-        // If this does not compile, check next.openplanet.dev for the exact method name.
-        editor.MapSave();
+        editor.ButtonSaveOnClick();
         return MakeSuccess(id);
     }
 

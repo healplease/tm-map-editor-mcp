@@ -6,7 +6,7 @@
 namespace MapState {
 
     string GetMapState(const string&in id, CGameCtnEditorFree@ editor) {
-        auto map = editor.Map;
+        auto map = editor.Challenge;
         if (map is null) {
             return Commands::MakeError(id, "No map is currently loaded");
         }
@@ -40,8 +40,7 @@ namespace MapState {
             b["x"]         = int(block.CoordX);
             b["y"]         = int(block.CoordY);
             b["z"]         = int(block.CoordZ);
-            // block.Dir is CGameEditorPluginMap::ECardinalDirections (int 0-3)
-            // If this does not compile, check next.openplanet.dev for CGameCtnBlock
+            // block.Dir is CGameEditorPluginMap::ECardinalDirections (0=North … 3=West)
             b["direction"] = int(block.Dir);
 
             blocks.Add(b);

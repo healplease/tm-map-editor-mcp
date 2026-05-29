@@ -10,17 +10,6 @@
 
 namespace BlockOps {
 
-    // Block data paths (tried in order for each block name)
-    const string BASE = "GameData\\Stadium\\GameCtnBlockInfo\\";
-
-    const string[] SEARCH_PATHS = {
-        BASE + "GameCtnBlockInfoClassic\\",
-        BASE + "GameCtnBlockInfoPillar\\",
-        BASE + "GameCtnBlockInfoPillar\\Theme\\"
-    };
-
-    const string EXT = ".EDClassic.Gbx";
-
     // -----------------------------------------------------------------------
     // place_block
     // -----------------------------------------------------------------------
@@ -40,16 +29,22 @@ namespace BlockOps {
         dir = dir % 4;
         if (dir < 0) dir += 4;
 
-        // Load block info — try multiple paths until one succeeds
-        CGameCtnBlockInfo@ blockInfo = LoadBlockInfo(blockName);
-        if (blockInfo is null) {
-            return Commands::MakeError(id, "Block not found: " + blockName
-                + ". Use get_available_blocks() for valid names.");
-        }
-
         auto pmt = editor.PluginMapType;
         if (pmt is null) {
             return Commands::MakeError(id, "Editor plugin map type unavailable");
+        }
+
+        // Use the editor's built-in block model lookup first (fast, works for
+        // pre-loaded blocks), then fall back to the Fids-based inventory cache.
+        CGameCtnBlockInfo@ blockInfo = pmt.GetBlockModelFromName(blockName);
+        if (blockInfo is null) {
+            @blockInfo = BlockInventory::GetBlockInfo(blockName);
+        }
+        if (blockInfo is null) {
+            return Commands::MakeError(id, "Block not found: " + blockName
+                + ". Use get_available_blocks() for valid names."
+                + (!BlockInventory::g_loadComplete
+                   ? " (inventory still loading — try again in a moment)" : ""));
         }
 
         int3 coord  = int3(x, y, z);
@@ -95,15 +90,8 @@ namespace BlockOps {
 
         int3 coord = int3(x, y, z);
 
-        // Try removing in all 4 directions — we don't know the placed direction
-        // without scanning the block list, and this is simpler/safer.
-        bool removed = false;
-        for (uint d = 0; d < 4; d++) {
-            if (pmt.RemoveBlock(coord, CGameEditorPluginMap::ECardinalDirections(d))) {
-                removed = true;
-                // Don't break — there may be ghost blocks stacked in other directions
-            }
-        }
+        // RemoveBlock only takes a coordinate — no direction parameter.
+        bool removed = pmt.RemoveBlock(coord);
 
         if (!removed) {
             return Commands::MakeError(id, "No block found at ("
@@ -115,24 +103,6 @@ namespace BlockOps {
         data["y"] = y;
         data["z"] = z;
         return Commands::MakeSuccess(id, data);
-    }
-
-    // -----------------------------------------------------------------------
-    // Internal: load CGameCtnBlockInfo by name, trying multiple search paths
-    // -----------------------------------------------------------------------
-    CGameCtnBlockInfo@ LoadBlockInfo(const string&in name) {
-        for (uint i = 0; i < SEARCH_PATHS.Length; i++) {
-            string path = SEARCH_PATHS[i] + name + EXT;
-            auto fid = Fids::GetGame(path);
-            if (fid is null) continue;
-
-            auto node = Fids::Preload(fid);
-            if (node is null) continue;
-
-            CGameCtnBlockInfo@ info = cast<CGameCtnBlockInfo>(node);
-            if (info !is null) return info;
-        }
-        return null;
     }
 
 } // namespace BlockOps

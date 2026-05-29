@@ -11,7 +11,8 @@ void Main() {
         sleep(500);
     }
 
-    print("[MCP] Map editor detected. Starting MCP bridge...");
+    print("[MCP] Map editor detected. Starting block inventory load + MCP bridge...");
+    BlockInventory::StartLoading();  // runs in background coroutine — no lag
     Server::Run();
 }
 
