@@ -1,0 +1,146 @@
+# CLAUDE.md — Instructions for AI Agents
+
+You are controlling the **Trackmania 2020 Map Editor** through a set of MCP tools.
+This file describes the coordinate system, block naming conventions, and best practices
+for building maps programmatically.
+
+---
+
+## Available Tools
+
+| Tool | Signature | Purpose |
+|------|-----------|---------|
+| `place_block` | `(block_name, x, y, z, direction=0)` | Place one block |
+| `remove_block` | `(x, y, z)` | Remove block(s) at a position |
+| `get_available_blocks` | `()` | List all valid block names |
+| `get_map_state` | `()` | Get dimensions + every placed block |
+| `save_map` | `()` | Save the current map |
+
+---
+
+## Coordinate System
+
+```
+      Y (up, 8 units/step)
+      │
+      │    Z (south, 32 units/step)
+      │   /
+      │  /
+      │ /
+      └────── X (east, 32 units/step)
+```
+
+- **X / Z**: horizontal plane. Each integer step = 32 game units.
+- **Y**: vertical. Each integer step = 8 game units. **Y = 9 is the default ground level** for a standard 40-block-high map. Anything below 9 is underground; above 9 is in the air.
+- All coordinates are non-negative integers.
+
+### Direction Enum
+
+| Value | Name  | Block "front" faces |
+|-------|-------|---------------------|
+| 0     | North | −Z direction         |
+| 1     | East  | +X direction         |
+| 2     | South | +Z direction         |
+| 3     | West  | −X direction         |
+
+Road blocks extend along their facing axis. A `RoadTechStraight` with `direction=0`
+(North) occupies X=n, Z=n…n+1 (i.e., it runs along Z). Use `direction=1` (East)
+to make it run along X instead.
+
+---
+
+## Block Naming Conventions
+
+Block names are **case-sensitive** internal IDs used by the game engine.
+
+### Road (Tech / Stadium surface)
+
+| Name | Description |
+|------|-------------|
+| `RoadTechStraight` | Straight road, 1 block long |
+| `RoadTechStraightX2` | Straight road, 2 blocks long |
+| `RoadTechStraightX4` | Straight road, 4 blocks long |
+| `RoadTechCurve2` | 90° curve (1 block radius) |
+| `RoadTechSlope2Start` | Uphill ramp start |
+| `RoadTechSlope2End` | Uphill ramp end (top) |
+| `RoadTechSlope2Straight` | Straight slope section |
+| `RoadTechBankLeft` | Banked road, tilted left |
+| `RoadTechBankRight` | Banked road, tilted right |
+| `RoadTechLoop` | Full loop-the-loop |
+
+### Road (Dirt surface)
+
+| Name | Description |
+|------|-------------|
+| `RoadDirtStraight` | Straight dirt road |
+| `RoadDirtCurve2` | 90° dirt curve |
+| `RoadDirtSlope2Start` | Dirt ramp start |
+| `RoadDirtSlope2End` | Dirt ramp end |
+| `RoadDirtBankLeft` | Banked dirt, left |
+| `RoadDirtBankRight` | Banked dirt, right |
+
+### Special / Gameplay
+
+| Name | Description |
+|------|-------------|
+| `StartLine` | Mandatory start gate (place first) |
+| `FinishLine` | Mandatory finish gate |
+| `Checkpoint` | Checkpoint gate |
+| `Turbo` | Speed boost pad |
+| `TurboRamp` | Ramp with boost |
+| `Bumper` | Wall bumper |
+
+### Platform / Decoration
+
+| Name | Description |
+|------|-------------|
+| `PlatformTechSlope2Start` | Sloped platform surface |
+| `PlatformTechFloor` | Flat platform floor tile |
+| `DecoHill` | Decorative hill |
+
+> **Tip:** Call `get_available_blocks()` for the full current list.
+
+---
+
+## Map Building Workflow
+
+1. **Check the state** — call `get_map_state()` first to know map dimensions and what is already placed.
+2. **Plan before placing** — sketch the route mentally. Roads link via their endpoints; make sure adjacent blocks share a face.
+3. **Start with mandatory blocks** — every valid TM map needs exactly one `StartLine` and one `FinishLine` (and at least one `Checkpoint` for lap maps).
+4. **Build incrementally** — place 3–5 blocks, then call `get_map_state()` to verify positions before continuing.
+5. **Save often** — call `save_map()` periodically.
+
+### Example: straight road segment
+
+```
+place_block("StartLine",       5, 9,  5, direction=0)
+place_block("RoadTechStraight", 5, 9,  6, direction=0)
+place_block("RoadTechStraight", 5, 9,  7, direction=0)
+place_block("RoadTechStraight", 5, 9,  8, direction=0)
+place_block("FinishLine",       5, 9,  9, direction=0)
+```
+
+### Example: 90° left turn after a straight
+
+After a road heading North (direction=0, running along +Z), to turn left (West):
+- Place a `RoadTechCurve2` at the end of the straight with `direction=3` (West)
+- Continue with roads at `direction=3` (West, running along −X)
+
+---
+
+## Common Mistakes
+
+- **Wrong Y level**: Placing at Y=0 or Y=1 puts blocks underground. Use Y=9 for ground.
+- **Mismatched directions**: A curve must connect two roads that share an endpoint.
+- **Block not found error**: The block name is case-sensitive. Use `get_available_blocks()` to confirm.
+- **Overlapping blocks**: TM's editor may refuse or silently reject blocks placed where another already exists. Call `remove_block()` first if you want to replace.
+
+---
+
+## Error Handling
+
+If a tool returns an error:
+- `"Not in editor"` → Trackmania's map editor must be open before using tools.
+- `"Block not found: XYZ"` → The block name is invalid. Call `get_available_blocks()`.
+- `"Placement failed"` → Coordinates may be out of bounds or the spot is already occupied.
+- `"Not connected to Trackmania"` → The Openplanet plugin isn't loaded or the game is closed.

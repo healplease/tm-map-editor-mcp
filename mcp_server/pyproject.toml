@@ -1,0 +1,18 @@
+[project]
+name = "tm-map-editor-mcp"
+version = "0.1.0"
+description = "MCP server that lets AI agents build Trackmania 2020 maps"
+requires-python = ">=3.11"
+dependencies = [
+    "mcp[cli]>=1.2.0",
+]
+
+[project.scripts]
+tm-map-editor-mcp = "server:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["."]
