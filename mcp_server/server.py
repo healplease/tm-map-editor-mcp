@@ -18,11 +18,15 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import pathlib
+import re
 import sys
 import uuid
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from typing import Any
+
+KNOWLEDGE_DIR = pathlib.Path(__file__).parent / "knowledge"
 
 from mcp.server.fastmcp import FastMCP
 from mcp.types import PromptMessage, TextContent
@@ -352,6 +356,93 @@ async def save_map() -> dict[str, Any]:
     """
     game = _require_game()
     return await game.command("save_map")
+
+
+# ---------------------------------------------------------------------------
+# Tool: actualize_knowledge
+# ---------------------------------------------------------------------------
+
+# Matches any word that looks like a TM block name (CamelCase, starts uppercase)
+_BLOCK_RE = re.compile(r'\b([A-Z][A-Za-z0-9]{4,})\b')
+
+
+def _blocks_mentioned_in_kb() -> set[str]:
+    """Scan all .md files in KNOWLEDGE_DIR and extract potential block name tokens."""
+    found: set[str] = set()
+    if not KNOWLEDGE_DIR.exists():
+        return found
+    for md_file in KNOWLEDGE_DIR.glob("*.md"):
+        text = md_file.read_text(encoding="utf-8")
+        for match in _BLOCK_RE.finditer(text):
+            found.add(match.group(1))
+    return found
+
+
+@mcp.tool()
+async def actualize_knowledge() -> dict[str, Any]:
+    """Compare the live block list from the game against the knowledge base files.
+
+    Scans all .md files in the knowledge/ folder for block name tokens, then
+    checks them against the actual block inventory reported by the game.
+
+    Coverage uses **prefix matching**: if the KB mentions `RoadTechSpecialBoost`,
+    all variants like `RoadTechSpecialBoostSlope`, `RoadTechSpecialBoostTiltLeft`
+    are considered covered. This reflects the KB's pattern-based documentation style.
+
+    Returns:
+        A dict with:
+          - kb_files: list of .md files in the knowledge base
+          - game_block_count: total blocks in the current game version
+          - kb_mentioned_count: unique block-name tokens found in the KB
+          - coverage_pct: % of game blocks covered by a KB prefix token
+          - uncovered_blocks: game blocks with NO KB token as a prefix
+            (these represent genuinely undocumented block patterns)
+          - stale_kb_tokens: KB tokens that don't match or prefix-match any game block
+            (may indicate outdated names)
+    """
+    game = _require_game()
+    result = await game.command("get_available_blocks")
+    game_blocks: list[str] = sorted(result.get("blocks", []))
+    game_set: set[str] = set(game_blocks)
+
+    kb_tokens = _blocks_mentioned_in_kb()
+    known_families = {
+        "RoadTech", "RoadDirt", "RoadBump", "RoadIce", "RoadWater",
+        "PlatformTech", "PlatformGrass", "PlatformDirt", "PlatformIce",
+        "PlatformWater", "Platform", "DecoHill", "DecoCliff", "DecoWall",
+        "DecoPlatform", "OpenGrass", "OpenDirt", "OpenTech", "OpenIce",
+        "Gate", "Canopy", "Rally", "Snow", "Stage",
+        "TrackWall", "Water", "Structure", "Technics", "Stand",
+    }
+    kb_block_tokens: list[str] = sorted(
+        t for t in kb_tokens if any(t.startswith(f) for f in known_families)
+    )
+    kb_files = sorted(p.name for p in KNOWLEDGE_DIR.glob("*.md")) if KNOWLEDGE_DIR.exists() else []
+
+    # Prefix-match coverage: a game block is "covered" if any KB token is a prefix of it
+    def is_covered(block: str) -> bool:
+        return any(block.startswith(tok) for tok in kb_block_tokens)
+
+    uncovered = [b for b in game_blocks if not is_covered(b)]
+    covered_count = len(game_blocks) - len(uncovered)
+    coverage_pct = round(covered_count / len(game_blocks) * 100, 1) if game_blocks else 0.0
+
+    # Stale: KB tokens that neither exactly match nor prefix-match any game block
+    stale = sorted(
+        tok for tok in kb_block_tokens
+        if not any(b.startswith(tok) for b in game_set) and tok not in game_set
+    )
+
+    return {
+        "kb_files": kb_files,
+        "game_block_count": len(game_blocks),
+        "kb_mentioned_count": len(kb_block_tokens),
+        "coverage_pct": coverage_pct,
+        "uncovered_count": len(uncovered),
+        "stale_kb_tokens_count": len(stale),
+        "uncovered_blocks": uncovered,
+        "stale_kb_tokens": stale,
+    }
 
 
 # ---------------------------------------------------------------------------
