@@ -34,6 +34,7 @@ namespace Server {
             if (g_client is null || g_client.IsHungUp()) {
                 if (g_client !is null) {
                     print("[MCP] Client disconnected. Waiting for new connection...");
+                    ActionLog::LogConnect("Client disconnected");
                     g_client.Close();
                     @g_client = null;
                 }
@@ -41,6 +42,7 @@ namespace Server {
                 @g_client = g_server.Accept();
                 if (g_client !is null) {
                     print("[MCP] Client connected from " + g_client.GetRemoteIP());
+                    ActionLog::LogConnect("Client connected");
                 }
             }
 

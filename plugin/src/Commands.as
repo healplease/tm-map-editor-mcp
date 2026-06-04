@@ -34,6 +34,7 @@ namespace Commands {
         else if (action == "get_map_state")        return MapState::GetMapState(id, editor);
         else if (action == "get_available_blocks") return BlockInventory::GetAvailableBlocks(id, editor);
         else if (action == "save_map")             return DoSaveMap(id, editor);
+        else if (action == "get_block_info")       return BlockOps::GetBlockInfo(id, params, editor);
         else                                       return MakeError(id, "Unknown action: " + action);
     }
 
@@ -45,6 +46,7 @@ namespace Commands {
         resp["id"]      = id;
         resp["success"] = false;
         resp["error"]   = msg;
+        ActionLog::LogError("cmd", msg);
         return Json::Write(resp);
     }
 
@@ -65,6 +67,7 @@ namespace Commands {
     // -----------------------------------------------------------------------
     string DoSaveMap(const string&in id, CGameCtnEditorFree@ editor) {
         editor.ButtonSaveOnClick();
+        ActionLog::LogSave();
         return MakeSuccess(id);
     }
 

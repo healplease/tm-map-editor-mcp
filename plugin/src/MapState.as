@@ -35,6 +35,10 @@ namespace MapState {
             // Skip internal/editor placeholder blocks
             if (name == "" || name == "Unassigned") continue;
 
+            // Skip the default 48×48 Grass ground grid — it's always present,
+            // non-interactable, and just adds noise for agents.
+            if (name == "Grass") continue;
+
             Json::Value@ b = Json::Object();
             b["name"]      = name;
             b["x"]         = int(block.CoordX);
@@ -48,7 +52,7 @@ namespace MapState {
 
         Json::Value@ data = Json::Object();
         data["map_size"]     = size;
-        data["block_count"]  = int(map.Blocks.Length);
+        data["block_count"]  = int(blocks.Length);
         data["blocks"]       = blocks;
 
         return Commands::MakeSuccess(id, data);

@@ -1,8 +1,8 @@
-"""
-server.py — Trackmania Map Editor MCP Server
+"""server.py — Trackmania Map Editor MCP Server
 
-Exposes five tools to AI agents:
-  place_block, remove_block, get_available_blocks, get_map_state, save_map
+Exposes tools to AI agents:
+  place_block, remove_block, get_available_blocks, get_map_state, save_map,
+  get_block_info
 
 Connects to the Openplanet plugin running inside Trackmania via a local TCP
 socket on 127.0.0.1:9000.  Each command is a newline-delimited JSON object;
@@ -169,63 +169,176 @@ mcp = FastMCP(
 _GUIDE = """\
 # Trackmania 2020 Map Editor — Agent Guide
 
+## Knowledge Base
+A full block knowledge base is stored in the `knowledge/` folder (17 .md files covering
+all ~3789 game blocks by family). Before placing any unusual or surface-specific block,
+read the relevant KB file to confirm the exact name and connection rules.
+Key files: road_tech.md, road_dirt.md, platforms.md, transitions.md, deco_scenery.md, gates.md.
+
+## Defaults (apply unless user says otherwise)
+- **Start block**: `RoadTechStart`
+- **Finish block**: `RoadTechFinish`
+- **Default travel direction**: North (direction=0). The car travels in the −Z direction.
+  All blocks should be laid out heading North by default, so Z decreases as the track progresses.
+- **Ground level**: Y=9. Start blocks a few units higher (Y=11–13) when the route includes
+  downhill sections or banked curves that need vertical clearance below.
+
 ## Coordinate System
-- X / Z : horizontal plane. Each integer step = 32 game units.
-  - X increases East (+X), Z increases South (+Z).
-- Y     : vertical. Each integer step = 8 game units.
-  - Y = 9 is the default ground level for a standard 48-block map.
-  - Y < 9 is underground; Y > 9 is elevated.
-- All coordinates are non-negative integers.
+- X increases East, Z increases South. Each step = 32 game units.
+- Y increases upward. Each step = 8 game units. Y=9 = ground.
+- **Do not pre-calculate long chains of coordinates.** Derive each next position from
+  the verified position of the last placed block only.
 
 ## Direction Enum
-| Value | Name  | Block "front" faces |
-|-------|-------|---------------------|
-|   0   | North | −Z (the block runs along +Z) |
-|   1   | East  | +X (the block runs along +X) |
-|   2   | South | +Z (the block runs along −Z) |
-|   3   | West  | −X (the block runs along −X) |
+| Value | Name  | Meaning for road blocks |
+|-------|-------|------------------------|
+|   0   | North | block runs along Z, car travels −Z |
+|   1   | East  | block runs along X, car travels +X |
+|   2   | South | block runs along Z, car travels +Z |
+|   3   | West  | block runs along X, car travels −X |
 
-**Road blocks extend along their facing axis.**
-A RoadTechStraight with direction=0 (North) runs along the Z axis.
-Use direction=1 (East) to make it run along X.
+**Gates (Start/Finish/Checkpoint):** direction = the direction the car *approaches from*
+(opposite of travel). Car going North (−Z) → gate direction = 2 (South).
+Default travel is North → default gate direction = 2.
 
-Start and Finish gates face the direction the *car approaches from*:
-- If the car drives in the +Z direction (South), both gates need direction=0 (North)
-  so the car passes through them heading away from the gate's "front".
+## Required Workflow — ONE BLOCK AT A TIME
 
-## Required Workflow
-1. **get_available_blocks()** — always call first to confirm block names.
-2. **get_map_state()** — check what is already on the map and the grid size.
-3. Every valid map needs exactly one RoadTechStart and one RoadTechFinish.
-4. Place 3–5 blocks, then call get_map_state() to verify before continuing.
-5. Call save_map() periodically and always after finishing.
+### Step-by-step process
+1. **get_map_state()** — check existing blocks and take note of the last placed block's position.
+2. **get_block_info(block_name)** — for any curve, slope, transition, or unfamiliar block,
+   call this BEFORE placing to confirm footprint, connection faces, and spawn direction.
+3. Place **one block**. That's it — one call to place_block().
+4. **get_map_state()** — verify the block appeared at the expected position.
+5. If wrong or missing: remove_block() and retry.
+6. Move to the next block and repeat from step 3.
+
+### Critical rules
+- Place **one block per step**. Never batch multiple placements before verifying.
+- Derive the next coordinate from the *verified* position of the last block — never guess ahead.
+- For curves, slopes, transitions and tilt blocks: call **get_block_info** first, every time.
+- Do **not** call save_map() during a session — the user validates and saves manually.
+- When in doubt about what the user wants (turn type, transition style, etc.), **ask the user**
+  before placing anything.
+
+## get_block_info — How to Use It
+
+`get_block_info(block_name)` returns live geometry data from the game engine:
+
+- **size** `{x, y, z}`: how many grid cells the block occupies (footprint).
+  A 1×1 block has size.x=1, size.z=1. A wide curve may have size.x=3, size.z=3.
+- **clips_north/east/south/west**: number of road connection faces on each side
+  (in the default dir=0 frame). A face with clips > 0 is an open connection.
+- **spawn** `{x, y, z, yaw}`: car entry point in block-local game units (dir=0 frame).
+  yaw encodes entry heading: 0 ≈ North, π/2 ≈ West, π ≈ South, 3π/2 ≈ East.
+- **units**: per-cell clip data showing exactly which cells carry each connection.
+
+### Reading clip faces for a given placement direction
+When placed with direction D, rotate each face:
+  `actual_face = (local_face + D) % 4`  where N=0, E=1, S=2, W=3.
+
+Example — a Curve1 with `clips_south=1, clips_east=1` placed at dir=0:
+  - Entry from South (actual face 2), exit to East (actual face 1).
+  - Car enters from +Z, exits to +X → that is a right turn when heading North.
+  Place it at dir=1 to rotate: entry face becomes (2+1)%4=3=West, exit (1+1)%4=2=South.
+
+### Exit coordinate after a single-cell block
+- clips_north active → next block at (x, y, z−1)
+- clips_east  active → next block at (x+1, y, z)
+- clips_south active → next block at (x, y, z+1)
+- clips_west  active → next block at (x−1, y, z)
+
+For multi-cell blocks use the units[] array to find which cell holds the exit clip,
+then apply the same offset from that cell's position.
+
+## Turns
+- **90° corner** (sharp): one `RoadTechCurve1` block. Changes travel direction by 90°.
+- **180° hairpin**: two sequential `RoadTechCurve1` blocks.
+- **Gentle curve**: `RoadTechCurve2` (medium) or `RoadTechCurve3` (wide).
+- **Always call get_block_info on a curve block before placing it.** The clips tell you
+  which faces connect and therefore which direction value gives you the turn you want.
+- If the user says "sharp turn" without specifying hairpin or corner, ask them which they want.
+
+## Slopes (confirmed empirical rules)
+These rules apply to `PlatformTech*Slope2*` blocks (and equivalents for other surfaces):
+
+- **`Slope2End`** is placed at the **top** of a downhill section (where the flat
+  run *ends* and the car begins to descend). Y is highest here.
+- **`Slope2Straight`** is the middle section. Y drops by 1 per block (8 game units).
+- **`Slope2Start`** is placed at the **bottom** of a downhill (where the slope surface
+  *starts* as you climb back up; where the car lands after descending). Y is lowest here.
+
+For a car driving **downhill** (North, −Z):
+  1. `PlatformTechSlope2End` at Y=12 — top of descent, Z=n
+  2. `PlatformTechSlope2Straight` at Y=10, Z=n−1  (drops 2Y from End)
+  3. `PlatformTechSlope2Straight` at Y=9, Z=n−2   (drops 1Y per straight)
+  4. `PlatformTechSlope2Start` at Y=9, Z=n−3       (bottom, flat run resumes)
+
+**Confirmed**: Slope2End drops 2Y between itself and the first Straight.
+Each additional Straight drops 1Y. Slope2Start is at the same Y as the last Straight.
+
+## Banked (Tilt) Transitions (confirmed empirical rules)
+These rules apply to `RoadDirt*TiltTransition*` (and similar) blocks:
+
+- **`TiltTransition1UpLeft`**: *enter* a left-banked section. The left side of the road
+  rises. Place this immediately before the banked straight/checkpoint.
+- **`TiltTransition1UpRight`** (NOT DownLeft): *exit* a left-banked section. The right
+  side rises back to level. Place this immediately after the last banked block.
+- **`TiltTransition1UpRight` in reverse** (dir+2) is NOT the same as `TiltTransition1DownLeft`.
+  `DownLeft`/`DownRight` variants are slope+bank combos, not flat bank transitions.
+
+Summary for a left-banked section heading North:
+  1. `RoadDirtTiltTransition1UpLeft`   — enter bank
+  2. `RoadDirtCheckpointTiltLeft`      — banked checkpoint (or banked straight)
+  3. `RoadDirtTiltTransition1UpRight`  — exit bank (NOT DownLeft)
+
+## Surface Transitions
+When crossing from one surface to another, you have options — if the user has not specified,
+**ask them** which style they prefer:
+
+1. **Transition block** (default/safe): Use the dedicated join block, e.g. `RoadTechToRoadDirt`.
+   This is one block that blends both surfaces. Works in both directions when rotated 180°.
+2. **Drop transition** (no extra block): Simply place the next surface block one grid unit
+   lower (Y−1) adjacent to the last road block. The car hops down. No transition block needed.
+
+Common transition block names:
+- Road tech → dirt: `RoadTechToRoadDirt`
+- Platform tech → road tech: `PlatformTechToRoadTech`
 
 ## Common Block Names
 | Name | Description |
 |------|-------------|
-| RoadTechStart | Start gate (mandatory, one per map) |
-| RoadTechFinish | Finish gate (mandatory, one per map) |
+| RoadTechStart | Start gate (mandatory) |
+| RoadTechFinish | Finish gate (mandatory) |
 | RoadTechCheckpoint | Checkpoint gate |
-| RoadTechMultilap | Multilap gate |
 | RoadTechStraight | Straight, 1 block |
-| RoadTechStraightX2 | Straight, 2 blocks |
-| RoadTechStraightX4 | Straight, 4 blocks |
-| RoadTechCurve1 | Tight 90° turn |
-| RoadTechCurve2 | Medium 90° turn |
-| RoadTechCurve3 | Wide 90° turn |
-| RoadTechSlope2Start | Slope start (uphill) |
-| RoadTechSlope2End | Slope end (top) |
-| RoadTechSlope2Straight | Straight slope |
-| RoadTechBankLeft | Banked left |
-| RoadTechBankRight | Banked right |
+| RoadTechCurve1 | Tight 90° corner |
+| RoadTechCurve2 | Medium 90° curve |
+| RoadTechCurve3 | Wide 90° curve |
+| RoadTechToRoadDirt | Tech-to-dirt transition |
+| RoadDirtStraight | Straight dirt road |
+| RoadDirtCurve3 | Wide dirt curve |
+| RoadDirtCurve4 | Very wide dirt curve |
+| RoadDirtCheckpoint | Dirt checkpoint |
+| RoadDirtTiltTransition1UpLeft | Enter left-banked dirt |
+| RoadDirtTiltTransition1UpRight | Exit left-banked dirt |
+| RoadDirtCheckpointTiltLeft | Banked dirt checkpoint |
+| PlatformTechSlope2End | Top of a downhill slope |
+| PlatformTechSlope2Straight | Middle slope section |
+| PlatformTechSlope2Start | Bottom of a downhill slope |
+| PlatformTechCheckpointSlope2Down | Checkpoint on downhill slope |
+| PlatformTechToRoadTech | Platform-to-road transition |
+| DecoHillSlope2Straight | Decorative grass hill (scenery only) |
 
 ## Common Mistakes
-- **Wrong Y**: Ground is Y=9. Y=0 or Y=1 places blocks underground.
-- **Wrong gate direction**: Start/Finish direction = the direction the car *comes from*
-  (opposite of the direction of travel).
-- **Block not found**: Names are case-sensitive. Always verify with get_available_blocks().
-- **Overlapping blocks**: Call remove_block() first if replacing an existing block.
-- **Connecting curves**: A curve must share an endpoint face with the road it connects to.
+- **Wrong Y**: Ground is Y=9. Underground = Y<9. Elevated = Y>9.
+- **Wrong gate direction**: direction = car approaches FROM (opposite of travel direction).
+- **Block not found**: Names are case-sensitive. Use get_available_blocks() or the KB to verify.
+- **Overlapping blocks**: Call remove_block() first if replacing.
+- **Curve anchor**: The placement coord is the block's entry corner, NOT the geometric centre.
+  For a 3×3 curve, the other two cells extend in the directions of the connection faces.
+- **Skipping get_block_info**: Never place a curve, slope, or tilt block without calling
+  get_block_info first. It takes one call and prevents wasted placements.
+- **Coordinate drift**: Never pre-calculate more than one step ahead. Always verify first.
 """
 
 
@@ -356,6 +469,107 @@ async def save_map() -> dict[str, Any]:
     """
     game = _require_game()
     return await game.command("save_map")
+
+
+# ---------------------------------------------------------------------------
+# Tool: get_block_info
+# ---------------------------------------------------------------------------
+
+# Face index constants for rotation helpers
+_FACES = ["north", "east", "south", "west"]
+_FACE_OFFSETS = {"north": (0, -1), "east": (1, 0), "south": (0, 1), "west": (-1, 0)}
+# Spawn yaw → approximate compass direction (radians, 0=North, π/2=West, π=South, 3π/2=East)
+_YAW_DIRS = [
+    (0.0,   "North (−Z, dir=0)"),
+    (1.571, "West  (−X, dir=3)"),
+    (3.141, "South (+Z, dir=2)"),
+    (4.712, "East  (+X, dir=1)"),
+]
+
+
+def _yaw_to_compass(yaw: float) -> str:
+    import math
+    yaw = yaw % (2 * math.pi)
+    best, label = min(_YAW_DIRS, key=lambda t: abs(t[0] - yaw))
+    return label
+
+
+def _rotate_face(face_idx: int, direction: int) -> int:
+    """Rotate a block-local face index by the placement direction."""
+    return (face_idx + direction) % 4
+
+
+def _interpret_block_info(data: dict[str, Any], direction: int | None = None) -> str:
+    """
+    Build a human-readable connection summary for a block.
+    If direction is given, show rotated (world-frame) connections.
+    """
+    sz = data.get("size", {})
+    clips = {
+        "north": data.get("clips_north", 0),
+        "east":  data.get("clips_east",  0),
+        "south": data.get("clips_south", 0),
+        "west":  data.get("clips_west",  0),
+    }
+    open_local = [f for f in _FACES if clips[f] > 0]
+
+    lines = [
+        f"Block: {data['name']}",
+        f"  Waypoint type : {data.get('waypoint_type', 'None')}",
+        f"  Is road       : {data.get('is_road', False)}",
+        f"  Grid size     : {sz.get('x',1)}×{sz.get('y',1)}×{sz.get('z',1)} (x×y×z cells)",
+        f"  Open faces (dir=0 frame): {', '.join(open_local) if open_local else 'none'}",
+    ]
+
+    spawn = data.get("spawn", {})
+    if spawn:
+        yaw_desc = _yaw_to_compass(spawn.get("yaw", 0.0))
+        lines.append(f"  Car entry yaw  : {spawn.get('yaw', 0):.3f} rad ≈ {yaw_desc}")
+
+    if direction is not None:
+        world_open = []
+        for i, face in enumerate(_FACES):
+            if clips[face] > 0:
+                world_face = _FACES[_rotate_face(i, direction)]
+                dx, dz = _FACE_OFFSETS[world_face]
+                world_open.append(
+                    f"{world_face} (exit offset: Δx={dx:+d}, Δz={dz:+d})"
+                )
+        lines.append(
+            f"  Open faces at dir={direction}: {', '.join(world_open) if world_open else 'none'}"
+        )
+
+    return "\n".join(lines)
+
+
+@mcp.tool()
+async def get_block_info(block_name: str, direction: int | None = None) -> dict[str, Any]:
+    """Query live geometry and connection data for a named block.
+
+    Returns the block's grid footprint, open connection faces (clips), and car
+    spawn position/heading — all sourced directly from the game engine.
+
+    **Call this before placing any curve, slope, transition, or tilt block.**
+
+    Args:
+        block_name: Internal block ID, e.g. "RoadTechCurve1".
+        direction:  Optional placement direction (0–3). When supplied, the response
+                    includes rotated (world-frame) connection faces and exit offsets.
+
+    Returns:
+        A dict containing:
+          - name, is_road, waypoint_type
+          - size {x, y, z}: grid cells occupied (footprint)
+          - bb_min, bb_max: bounding box offsets in block-local grid coords
+          - clips_north/east/south/west: total road connection count per face (dir=0 frame)
+          - spawn {x, y, z, yaw, pitch, roll}: car entry in block-local game units (dir=0 frame)
+          - unit_count, units[]: per-cell clip counts and cell offsets
+          - summary: human-readable connection description
+    """
+    game = _require_game()
+    data = await game.command("get_block_info", {"block_name": block_name})
+    data["summary"] = _interpret_block_info(data, direction)
+    return data
 
 
 # ---------------------------------------------------------------------------

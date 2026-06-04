@@ -21,9 +21,17 @@ void Update(float dt) {
     // Nothing needed here; all work is in the Main() coroutine
 }
 
-// Optional: show a small status indicator in the Openplanet overlay menu
+// Render the action log overlay window
+void Render() {
+    ActionLog::Render();
+}
+
+// Openplanet overlay menu entries
 void RenderMenu() {
-    if (UI::MenuItem("TM Map Editor MCP", "", Server::g_running)) {
-        // Toggle could pause/resume server — left as future enhancement
+    if (UI::BeginMenu("TM Map Editor MCP")) {
+        UI::Text(Server::g_running ? "Status: \xf00c Connected" : "Status: \xf00d Disconnected");
+        UI::Separator();
+        ActionLog::RenderMenu();
+        UI::EndMenu();
     }
 }
