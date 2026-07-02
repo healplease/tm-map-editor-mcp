@@ -2,18 +2,25 @@
 // Waits for the map editor to open, then starts the TCP server loop.
 
 void Main() {
-    print("[MCP] TM Map Editor MCP plugin loaded. Waiting for map editor...");
+    print("[MCP] TM Map Editor MCP plugin loaded. Starting MCP bridge...");
 
-    // Wait until the map editor is open
-    while (true) {
-        auto editor = cast<CGameCtnEditorFree>(GetApp().Editor);
-        if (editor !is null) break;
+    // The block inventory needs the game files, not the editor, but loading it
+    // once the editor first opens keeps startup lag out of the main menu.
+    startnew(_WatchForEditor);
+
+    // The TCP server runs regardless of editor state so that list_maps,
+    // switch_map and get_editor_status work from the main menu too.
+    Server::Run();
+}
+
+// Waits for the first editor session, then kicks off the inventory load.
+// StartLoading() is idempotent; Fids handles stay valid across map switches.
+void _WatchForEditor() {
+    while (cast<CGameCtnEditorFree>(GetApp().Editor) is null) {
         sleep(500);
     }
-
-    print("[MCP] Map editor detected. Starting block inventory load + MCP bridge...");
+    print("[MCP] Map editor detected. Loading block inventory...");
     BlockInventory::StartLoading();  // runs in background coroutine — no lag
-    Server::Run();
 }
 
 // Called every rendered frame — keep lightweight

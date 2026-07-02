@@ -1,0 +1,14 @@
+{
+  "mcpServers": {
+    "tm-map-editor": {
+      "type": "stdio",
+      "command": "uv",
+      "args": [
+        "run",
+        "--directory",
+        "mcp_server",
+        "server.py"
+      ]
+    }
+  }
+}

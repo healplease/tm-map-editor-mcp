@@ -15,6 +15,22 @@ for building maps programmatically.
 | `get_available_blocks` | `()` | List all valid block names |
 | `get_map_state` | `()` | Get dimensions + every placed block |
 | `save_map` | `()` | Save the current map |
+| `get_block_info` | `(block_name, direction=None)` | Footprint, connection clips, spawn data |
+| `list_maps` | `()` | List *.Map.Gbx files in the Maps folder |
+| `switch_map` | `(map_path, save_first=False)` | Open another map in the editor (discards unsaved changes unless `save_first`) |
+| `get_editor_status` | `()` | Editor open? Current map? Switch progress? |
+| `find_waypoints` | `()` | Locate Start / Finish / Checkpoint / multilap gates |
+| `get_blocks_in_area` | `(x_min, y_min, z_min, x_max, y_max, z_max, name_contains=None, limit=500, offset=0)` | Blocks inside a bounding box, filtered + paginated |
+| `get_items` | `(x_min…z_max=None, name_contains=None, waypoints_only=False, limit=500, offset=0)` | Anchored objects (items): item waypoint gates, boost items, scenery props |
+| `actualize_knowledge` | `()` | Compare knowledge base vs. live block list |
+
+`list_maps`, `switch_map`, and `get_editor_status` work from any game state — the
+editor does not need to be open. After `switch_map`, call `get_map_state` before
+placing anything on the new map.
+
+On large/decorated maps, avoid a full `get_map_state` (it can exceed context limits).
+Use `find_waypoints` to locate the track, then `get_blocks_in_area` around those
+points with a `name_contains` filter and pagination.
 
 ---
 
@@ -47,6 +63,23 @@ Road blocks extend along their facing axis. A `RoadTechStraight` with `direction
 (North) occupies X=n, Z=n…n+1 (i.e., it runs along Z). Use `direction=1` (East)
 to make it run along X instead.
 
+**Two orientation laws (verified on 30 official campaign maps):**
+
+1. `direction` is OPPOSITE to travel/facing. A gate crossed heading North is
+   placed with `direction=2`; in general `direction = (travel + 2) % 4`.
+   (Exception: `GateExpandable*` walls are bidirectional.)
+2. `get_block_info` reports clips in the local dir=0 frame; a block placed at
+   direction D exposes local face F at world face `(F + D + 2) % 4`.
+
+Items are separate from grid blocks (free-placed, float game-unit positions).
+Item → grid mapping: `grid_x = floor(x/32)`, `grid_z = floor(z/32)`,
+`block_y = floor(y/8) + 8` (note the +8).
+
+**Before building or analyzing a map, load the `tm-map-building` skill**
+(`.claude/skills/tm-map-building/`) — verified connection math, piece
+vocabulary, and route patterns distilled from Official Summer/Fall 2025 maps
+01–15. Raw per-map analyses live in `research/official-maps/`.
+
 ---
 
 ## Block Naming Conventions
@@ -66,9 +99,9 @@ Block names are **case-sensitive** internal IDs used by the game engine.
 | `RoadTechSlope2Start` | Uphill ramp start |
 | `RoadTechSlope2End` | Uphill ramp end (top) |
 | `RoadTechSlope2Straight` | Straight slope section |
-| `RoadTechBankLeft` | Banked road, tilted left |
-| `RoadTechBankRight` | Banked road, tilted right |
-| `RoadTechLoop` | Full loop-the-loop |
+| `RoadTechTiltStraight` | Banked (tilted) straight |
+| `RoadTechTiltTransition1UpLeft` | Enter a left bank |
+| `RoadTechDiagRightLoop6X` | Half-loop (pair two = full loop) |
 
 ### Road (Dirt surface)
 
@@ -106,7 +139,7 @@ Block names are **case-sensitive** internal IDs used by the game engine.
 
 1. **Check the state** — call `get_map_state()` first to know map dimensions and what is already placed.
 2. **Plan before placing** — sketch the route mentally. Roads link via their endpoints; make sure adjacent blocks share a face.
-3. **Start with mandatory blocks** — every valid TM map needs exactly one `StartLine` and one `FinishLine` (and at least one `Checkpoint` for lap maps).
+3. **Start with mandatory blocks** — every valid TM map needs exactly one Start gate (e.g. `RoadTechStart`) and one Finish gate (e.g. `RoadTechFinish`); lap maps use `RoadTechMultilap` plus at least one checkpoint.
 4. **Build incrementally** — place 3–5 blocks, then call `get_map_state()` to verify positions before continuing.
 5. **Save often** — call `save_map()` periodically.
 

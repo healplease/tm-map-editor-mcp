@@ -2,7 +2,8 @@
 
 Exposes tools to AI agents:
   place_block, remove_block, get_available_blocks, get_map_state, save_map,
-  get_block_info
+  get_block_info, list_maps, switch_map, get_editor_status, find_waypoints,
+  get_blocks_in_area, actualize_knowledge
 
 Connects to the Openplanet plugin running inside Trackmania via a local TCP
 socket on 127.0.0.1:9000.  Each command is a newline-delimited JSON object;
@@ -60,7 +61,12 @@ class GameClient:
     writer: asyncio.StreamWriter
     _lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
-    async def command(self, action: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+    async def command(
+        self,
+        action: str,
+        params: dict[str, Any] | None = None,
+        timeout: float = CMD_TIMEOUT,
+    ) -> dict[str, Any]:
         """
         Send a command to the game and await the response.
         Raises RuntimeError if the game returns success=false or if the
@@ -73,23 +79,43 @@ class GameClient:
             self.writer.write(payload.encode())
             await self.writer.drain()
 
-            try:
-                raw = await asyncio.wait_for(self.reader.readline(), timeout=CMD_TIMEOUT)
-            except asyncio.TimeoutError as exc:
-                raise RuntimeError(
-                    f"Timed out waiting for response to '{action}' "
-                    f"(>{CMD_TIMEOUT}s). Is the game still running?"
-                ) from exc
+            deadline = asyncio.get_running_loop().time() + timeout
+            while True:
+                remaining = deadline - asyncio.get_running_loop().time()
+                if remaining <= 0:
+                    raise RuntimeError(
+                        f"Timed out waiting for response to '{action}' "
+                        f"(>{timeout}s). Is the game still running?"
+                    )
+                try:
+                    raw = await asyncio.wait_for(self.reader.readline(), timeout=remaining)
+                except asyncio.TimeoutError as exc:
+                    raise RuntimeError(
+                        f"Timed out waiting for response to '{action}' "
+                        f"(>{timeout}s). Is the game still running?"
+                    ) from exc
 
-            if not raw:
-                raise RuntimeError("Game connection closed unexpectedly.")
+                if not raw:
+                    # Plugin reloaded or game closed — mark this client dead so
+                    # the next tool call reconnects automatically.
+                    self.writer.close()
+                    raise RuntimeError(
+                        "Game connection closed (plugin reload or game restart?). "
+                        "Retry the call — the server reconnects automatically."
+                    )
 
-            response = json.loads(raw.decode().strip())
+                response = json.loads(raw.decode().strip())
 
-            if not response.get("success"):
-                raise RuntimeError(response.get("error", "Unknown error from game"))
+                # Skip stale replies to commands that previously timed out —
+                # match strictly on our command id.
+                if response.get("id") != cmd_id:
+                    log.warning("Discarding stale response (id mismatch) for '%s'", action)
+                    continue
 
-            return response.get("data", {})
+                if not response.get("success"):
+                    raise RuntimeError(response.get("error", "Unknown error from game"))
+
+                return response.get("data", {})
 
     async def close(self) -> None:
         try:
@@ -105,13 +131,34 @@ class GameClient:
 _game: GameClient | None = None
 
 
-def _require_game() -> GameClient:
+async def _connect() -> GameClient | None:
+    """Try to open a fresh TCP connection to the plugin. Returns None on failure."""
+    try:
+        reader, writer = await asyncio.wait_for(
+            asyncio.open_connection(GAME_HOST, GAME_PORT, limit=4 * 1024 * 1024),
+            timeout=CONNECT_TIMEOUT,
+        )
+        return GameClient(reader=reader, writer=writer)
+    except (OSError, asyncio.TimeoutError):
+        return None
+
+
+async def _require_game() -> GameClient:
+    """Return a live GameClient, reconnecting if the plugin was reloaded
+    or the game restarted since the last successful command."""
+    global _game
+    if _game is not None and not _game.writer.is_closing():
+        return _game
+    if _game is not None:
+        await _game.close()
+    _game = await _connect()
     if _game is None:
         raise RuntimeError(
             "Not connected to Trackmania. "
-            "Make sure the game is open in the Map Editor with the "
-            "'TM Map Editor MCP' Openplanet plugin loaded and running."
+            "Make sure the game is open with the 'TM Map Editor MCP' "
+            "Openplanet plugin loaded and running (listens on 127.0.0.1:9000)."
         )
+    log.info("(Re)connected to Trackmania.")
     return _game
 
 
@@ -182,6 +229,23 @@ Key files: road_tech.md, road_dirt.md, platforms.md, transitions.md, deco_scener
   All blocks should be laid out heading North by default, so Z decreases as the track progresses.
 - **Ground level**: Y=9. Start blocks a few units higher (Y=11–13) when the route includes
   downhill sections or banked curves that need vertical clearance below.
+
+## Reading Large Maps
+Decorated maps can hold thousands of blocks — a full get_map_state() may be enormous.
+Preferred workflow on an existing map:
+1. `find_waypoints()` — locate Start / Finish / Checkpoint / StartFinish (multilap) gates.
+2. `get_blocks_in_area(x_min, y_min, z_min, x_max, y_max, z_max)` — query around a waypoint
+   and expand outward. Filter with `name_contains` (e.g. "Road") to skip scenery, and use
+   `limit`/`offset` to paginate (`has_more` tells you when to continue).
+Reserve `get_map_state()` for small or freshly-started maps.
+
+## Switching Maps
+- `list_maps()` shows every *.Map.Gbx in the user's Maps folder (works from any game state).
+- `switch_map(map_path)` closes the current editor session and opens another map; it blocks
+  until the new map is loaded. **Unsaved changes are discarded** unless `save_first=True`.
+- `get_editor_status()` reports whether the editor is open, the current map, and switch progress.
+- After a switch, always call `get_map_state()` before placing anything — coordinates from the
+  previous map are meaningless.
 
 ## Coordinate System
 - X increases East, Z increases South. Each step = 32 game units.
@@ -384,7 +448,7 @@ async def place_block(
     Returns:
         A dict confirming the placed block's name and final position.
     """
-    game = _require_game()
+    game = await _require_game()
     return await game.command(
         "place_block",
         {"block_name": block_name, "x": x, "y": y, "z": z, "direction": direction},
@@ -410,7 +474,7 @@ async def remove_block(x: int, y: int, z: int) -> dict[str, Any]:
     Returns:
         A dict confirming the coordinates that were cleared.
     """
-    game = _require_game()
+    game = await _require_game()
     return await game.command("remove_block", {"x": x, "y": y, "z": z})
 
 
@@ -428,7 +492,7 @@ async def get_available_blocks() -> dict[str, Any]:
     Returns:
         A dict with a "blocks" array of name strings and a "count" integer.
     """
-    game = _require_game()
+    game = await _require_game()
     return await game.command("get_available_blocks")
 
 
@@ -449,8 +513,253 @@ async def get_map_state() -> dict[str, Any]:
           - block_count: total number of blocks in the map
           - blocks: array of {name, x, y, z, direction} objects
     """
-    game = _require_game()
+    game = await _require_game()
     return await game.command("get_map_state")
+
+
+# ---------------------------------------------------------------------------
+# Tool: find_waypoints
+# ---------------------------------------------------------------------------
+
+@mcp.tool()
+async def find_waypoints() -> dict[str, Any]:
+    """Find all gameplay gates in the current map — Start, Finish, Checkpoint,
+    StartFinish (multilap) — whether placed as grid BLOCKS or as anchored ITEMS.
+
+    Many maps (including official campaign maps) use item-based checkpoints and
+    finishes, so always check the `source` field.
+
+    Much cheaper than get_map_state on decorated maps — use this first to
+    locate the track, then query its surroundings with get_blocks_in_area /
+    get_items.
+
+    Returns:
+        A dict with:
+          - waypoints: array of gate entries.
+            source="block": {name, x, y, z, direction, waypoint_type, source}
+              with x/y/z in grid coords.
+            source="item": {name, x, y, z, grid_x, grid_y, grid_z, yaw, pitch,
+              roll, waypoint_type, source} with x/y/z in float game units and
+              grid_* the enclosing grid cell.
+          - count: number of waypoints found
+    """
+    game = await _require_game()
+    return await game.command("find_waypoints")
+
+
+# ---------------------------------------------------------------------------
+# Tool: get_blocks_in_area
+# ---------------------------------------------------------------------------
+
+@mcp.tool()
+async def get_blocks_in_area(
+    x_min: int,
+    y_min: int,
+    z_min: int,
+    x_max: int,
+    y_max: int,
+    z_max: int,
+    name_contains: str | None = None,
+    limit: int = 500,
+    offset: int = 0,
+) -> dict[str, Any]:
+    """Return the blocks inside an inclusive 3D bounding box.
+
+    Use this instead of get_map_state on large/decorated maps: query around a
+    known point (e.g. a waypoint from find_waypoints) and expand or paginate
+    as needed.
+
+    Args:
+        x_min, y_min, z_min: Lower corner of the box (inclusive, grid coords).
+        x_max, y_max, z_max: Upper corner of the box (inclusive). Swapped
+                             bounds are normalized automatically.
+        name_contains:       Optional case-insensitive substring filter on the
+                             block name, e.g. "RoadTech" or "Checkpoint".
+        limit:               Max blocks to return per call (default 500).
+        offset:              Skip the first N matches — combine with limit to
+                             page through large results.
+
+    Returns:
+        A dict with:
+          - blocks: array of {name, x, y, z, direction}
+          - returned: number of blocks in this page
+          - total_matching: total matches in the box (across all pages)
+          - has_more: True if another page exists (pass offset += returned)
+    """
+    game = await _require_game()
+    params: dict[str, Any] = {
+        "x_min": x_min, "y_min": y_min, "z_min": z_min,
+        "x_max": x_max, "y_max": y_max, "z_max": z_max,
+        "limit": limit, "offset": offset,
+    }
+    if name_contains:
+        params["name_contains"] = name_contains
+    return await game.command("get_blocks_in_area", params)
+
+
+# ---------------------------------------------------------------------------
+# Tool: get_items
+# ---------------------------------------------------------------------------
+
+@mcp.tool()
+async def get_items(
+    x_min: int | None = None,
+    y_min: int | None = None,
+    z_min: int | None = None,
+    x_max: int | None = None,
+    y_max: int | None = None,
+    z_max: int | None = None,
+    name_contains: str | None = None,
+    waypoints_only: bool = False,
+    limit: int = 500,
+    offset: int = 0,
+) -> dict[str, Any]:
+    """Return anchored objects (ITEMS) placed in the map — separate from grid
+    blocks. Items include waypoint gates (item checkpoints/finishes), gameplay
+    effect items (boosts, reactor pads, no-engine zones), and scenery props.
+
+    Items are placed freely (not grid-snapped): positions are float game units.
+    Each entry also carries grid_x/grid_y/grid_z — the enclosing grid cell
+    (x÷32, y÷8, z÷32) — so they can be correlated with block coordinates.
+
+    Args:
+        x_min..z_max:   Optional inclusive bounding box in GRID coords (same
+                        frame as get_blocks_in_area). Applied only when all six
+                        are given.
+        name_contains:  Case-insensitive substring filter on the item model ID.
+        waypoints_only: Only return items with a waypoint type
+                        (Start/Finish/Checkpoint/StartFinish).
+        limit:          Max items per call (default 500).
+        offset:         Skip the first N matches (pagination).
+
+    Returns:
+        A dict with:
+          - items: array of {name, x, y, z, grid_x, grid_y, grid_z, yaw, pitch,
+            roll[, waypoint_type]} (waypoint_type present only on gate items)
+          - returned, total_matching, has_more: pagination info
+    """
+    game = await _require_game()
+    params: dict[str, Any] = {"limit": limit, "offset": offset}
+    box = [x_min, y_min, z_min, x_max, y_max, z_max]
+    if all(v is not None for v in box):
+        params.update({
+            "x_min": x_min, "y_min": y_min, "z_min": z_min,
+            "x_max": x_max, "y_max": y_max, "z_max": z_max,
+        })
+    if name_contains:
+        params["name_contains"] = name_contains
+    if waypoints_only:
+        params["waypoints_only"] = True
+    return await game.command("get_items", params)
+
+
+# ---------------------------------------------------------------------------
+# Tool: place_item
+# ---------------------------------------------------------------------------
+
+@mcp.tool()
+async def place_item(
+    item_name: str,
+    x: float | None = None,
+    y: float | None = None,
+    z: float | None = None,
+    grid_x: int | None = None,
+    grid_y: int | None = None,
+    grid_z: int | None = None,
+    yaw: float = 0.0,
+    pitch: float = 0.0,
+    roll: float = 0.0,
+    waypoint_order: int | None = None,
+) -> dict[str, Any]:
+    """Place an ITEM (anchored object) in the map — item checkpoint/finish
+    gates, boost/effect items, scenery props. Items are free-placed, not
+    grid-snapped.
+
+    Position can be given either way:
+      - x/y/z: float GAME units (the frame get_items reports). Conversion from
+        grid coords: x_game = grid_x*32, y_game = (grid_y − 8)*8, z_game =
+        grid_z*32 — note the −8 on Y (grid Y 9 ⇒ game Y 8).
+      - grid_x/grid_y/grid_z: integer grid cell; the item is placed at the
+        centre of that cell, on the cell's floor level.
+
+    Rotations are radians. yaw spins around the vertical axis (0 faces −Z /
+    North, matching direction=0); pitch/roll tilt the item — e.g. pitch ±π/2
+    turns a gate horizontal for airborne crossings, and roll ≈ ±0.4636 lays a
+    gate flush on a Slope2 face.
+
+    Waypoint gate items automatically get the correct waypoint property
+    (Spawn/Goal/Checkpoint/StartFinish) from their model. After placing,
+    verify with get_items or find_waypoints, and save_map to persist.
+
+    Args:
+        item_name:      Exact catalog item name, case-sensitive. Use
+                        get_available_items(name_contains=...) to discover
+                        names (e.g. "GateCheckpoint16m", "GateSpecialBoost").
+        x, y, z:        Position in float game units (alternative 1).
+        grid_x/y/z:     Grid cell to centre the item in (alternative 2).
+        yaw:            Rotation around vertical axis, radians (default 0).
+        pitch, roll:    Tilt, radians (default 0).
+        waypoint_order: Optional Order value for waypoint items (default 0;
+                        only meaningful for linked checkpoints).
+
+    Returns:
+        The placed item as get_items would report it, plus the map's new
+        item_count.
+    """
+    game = await _require_game()
+    params: dict[str, Any] = {
+        "item_name": item_name,
+        "yaw": yaw, "pitch": pitch, "roll": roll,
+    }
+    if all(v is not None for v in (x, y, z)):
+        params.update({"x": x, "y": y, "z": z})
+    elif all(v is not None for v in (grid_x, grid_y, grid_z)):
+        params.update({"grid_x": grid_x, "grid_y": grid_y, "grid_z": grid_z})
+    else:
+        raise ValueError(
+            "place_item needs either x/y/z (game units) or grid_x/grid_y/grid_z"
+        )
+    if waypoint_order is not None:
+        params["waypoint_order"] = waypoint_order
+    return await game.command("place_item", params)
+
+
+# ---------------------------------------------------------------------------
+# Tool: get_available_items
+# ---------------------------------------------------------------------------
+
+@mcp.tool()
+async def get_available_items(
+    name_contains: str | None = None,
+    limit: int = 500,
+    offset: int = 0,
+) -> dict[str, Any]:
+    """List item names from the game's global catalog, for use with place_item.
+
+    The catalog contains several chapters (blocks, items, macroblocks…); each
+    entry carries its chapter index so item articles can be told apart from
+    same-named block articles. Names are case-sensitive.
+
+    ALWAYS filter with name_contains — the unfiltered catalog has thousands of
+    entries. Useful filters: "GateCheckpoint", "GateFinish", "GateSpecial"
+    (boost/effect gates), "Turbo", "Tree", "RoadSign".
+
+    Args:
+        name_contains: Case-insensitive substring filter (strongly advised).
+        limit:         Max entries per call (default 500).
+        offset:        Skip the first N matches (pagination).
+
+    Returns:
+        A dict with:
+          - items: array of {name, chapter}
+          - returned, total_matching, has_more: pagination info
+          - chapter_count: number of catalog chapters
+    """
+    game = await _require_game()
+    params: dict[str, Any] = {"limit": limit, "offset": offset}
+    if name_contains:
+        params["name_contains"] = name_contains
+    return await game.command("get_available_items", params)
 
 
 # ---------------------------------------------------------------------------
@@ -467,8 +776,106 @@ async def save_map() -> dict[str, Any]:
     Returns:
         A dict confirming the save was triggered.
     """
-    game = _require_game()
+    game = await _require_game()
     return await game.command("save_map")
+
+
+# ---------------------------------------------------------------------------
+# Tool: list_maps
+# ---------------------------------------------------------------------------
+
+@mcp.tool()
+async def list_maps() -> dict[str, Any]:
+    """List all map files (*.Map.Gbx) in the user's Trackmania Maps folder.
+
+    Works from any game state — the editor does not need to be open.
+
+    Returns:
+        A dict with:
+          - maps: array of {path, name} objects. `path` is relative to the
+            Maps folder and is the exact value switch_map() expects.
+          - count: total number of maps found.
+    """
+    game = await _require_game()
+    return await game.command("list_maps")
+
+
+# ---------------------------------------------------------------------------
+# Tool: get_editor_status
+# ---------------------------------------------------------------------------
+
+@mcp.tool()
+async def get_editor_status() -> dict[str, Any]:
+    """Report whether the map editor is open and the progress of any map switch.
+
+    Works from any game state. Use this to poll after switch_map(), or to
+    check which map is currently loaded.
+
+    Returns:
+        A dict with:
+          - in_editor: True if the map editor is open
+          - switch_status: "idle" | "switching" | "error"
+          - switch_error: error message when switch_status is "error"
+          - switch_target: map path of the last requested switch
+          - inventory_loaded: True once the block inventory is fully loaded
+          - map_name, map_file: present when a map is open in the editor
+    """
+    game = await _require_game()
+    return await game.command("get_editor_status")
+
+
+# ---------------------------------------------------------------------------
+# Tool: switch_map
+# ---------------------------------------------------------------------------
+
+SWITCH_TIMEOUT = 120.0  # seconds to wait for the new map to finish loading
+SWITCH_POLL_INTERVAL = 1.0
+
+
+@mcp.tool()
+async def switch_map(map_path: str, save_first: bool = False) -> dict[str, Any]:
+    """Close the current editor session and open another map in the editor.
+
+    WARNING: unsaved changes to the current map are DISCARDED unless
+    save_first=True. The game passes through the main menu during the switch,
+    which takes several seconds; this tool waits until the new map is loaded.
+
+    Args:
+        map_path:   Map file path relative to the Maps folder, exactly as
+                    returned by list_maps(), e.g. "My Maps/MyTrack.Map.Gbx".
+        save_first: Save the currently open map before leaving the editor.
+                    Only reliable for maps that have been saved before
+                    (a brand-new unsaved map opens a filename dialog).
+
+    Returns:
+        The final editor status dict (see get_editor_status) once the new
+        map is loaded. Raises an error if the switch fails or times out.
+    """
+    game = await _require_game()
+    await game.command("switch_map", {"map": map_path, "save_first": save_first})
+    log.info("Switching map to '%s' …", map_path)
+
+    deadline = asyncio.get_running_loop().time() + SWITCH_TIMEOUT
+    last_error: str | None = None
+    while asyncio.get_running_loop().time() < deadline:
+        await asyncio.sleep(SWITCH_POLL_INTERVAL)
+        try:
+            status = await game.command("get_editor_status")
+        except RuntimeError as exc:
+            # Loading screens can starve the plugin's frame loop; keep polling.
+            last_error = str(exc)
+            continue
+
+        if status.get("switch_status") == "error":
+            raise RuntimeError(f"Map switch failed: {status.get('switch_error')}")
+        if status.get("switch_status") == "idle" and status.get("in_editor"):
+            log.info("Map switch complete: %s", map_path)
+            return status
+
+    raise RuntimeError(
+        f"Timed out waiting for map '{map_path}' to load (>{SWITCH_TIMEOUT}s)."
+        + (f" Last poll error: {last_error}" if last_error else "")
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -495,8 +902,13 @@ def _yaw_to_compass(yaw: float) -> str:
 
 
 def _rotate_face(face_idx: int, direction: int) -> int:
-    """Rotate a block-local face index by the placement direction."""
-    return (face_idx + direction) % 4
+    """Rotate a block-local face index into the world frame.
+
+    Empirically verified across 30 official campaign maps: a block placed
+    with direction D exposes its local (dir=0) faces rotated by (D+2)%4,
+    not by D. (Same convention as gates: direction is opposite to travel.)
+    """
+    return (face_idx + direction + 2) % 4
 
 
 def _interpret_block_info(data: dict[str, Any], direction: int | None = None) -> str:
@@ -566,7 +978,7 @@ async def get_block_info(block_name: str, direction: int | None = None) -> dict[
           - unit_count, units[]: per-cell clip counts and cell offsets
           - summary: human-readable connection description
     """
-    game = _require_game()
+    game = await _require_game()
     data = await game.command("get_block_info", {"block_name": block_name})
     data["summary"] = _interpret_block_info(data, direction)
     return data
@@ -614,7 +1026,7 @@ async def actualize_knowledge() -> dict[str, Any]:
           - stale_kb_tokens: KB tokens that don't match or prefix-match any game block
             (may indicate outdated names)
     """
-    game = _require_game()
+    game = await _require_game()
     result = await game.command("get_available_blocks")
     game_blocks: list[str] = sorted(result.get("blocks", []))
     game_set: set[str] = set(game_blocks)

@@ -23,15 +23,27 @@ namespace Commands {
 
         Json::Value@ params = cmd.HasKey("params") ? cmd["params"] : Json::Object();
 
-        // Guard: ensure we're actually in the editor before running any command
+        // Commands that work in any game state (menus, loading, editor)
+        if      (action == "list_maps")         return MapOps::ListMaps(id, params);
+        else if (action == "switch_map")        return MapOps::SwitchMap(id, params);
+        else if (action == "get_editor_status") return MapOps::GetEditorStatus(id);
+
+        // Guard: all remaining commands require an open map editor
         auto editor = cast<CGameCtnEditorFree>(GetApp().Editor);
         if (editor is null) {
-            return MakeError(id, "Not in editor — open the Map Editor first");
+            return MakeError(id, "Not in editor — open the Map Editor first"
+                + (MapOps::g_switchStatus == "switching"
+                   ? " (map switch in progress — poll get_editor_status)" : ""));
         }
 
         if      (action == "place_block")         return BlockOps::PlaceBlock(id, params, editor);
         else if (action == "remove_block")         return BlockOps::RemoveBlock(id, params, editor);
         else if (action == "get_map_state")        return MapState::GetMapState(id, editor);
+        else if (action == "find_waypoints")       return MapState::FindWaypoints(id, editor);
+        else if (action == "get_blocks_in_area")   return MapState::GetBlocksInArea(id, params, editor);
+        else if (action == "get_items")            return MapState::GetItems(id, params, editor);
+        else if (action == "place_item")           return ItemOps::PlaceItem(id, params, editor);
+        else if (action == "get_available_items")  return ItemOps::GetAvailableItems(id, params, editor);
         else if (action == "get_available_blocks") return BlockInventory::GetAvailableBlocks(id, editor);
         else if (action == "save_map")             return DoSaveMap(id, editor);
         else if (action == "get_block_info")       return BlockOps::GetBlockInfo(id, params, editor);

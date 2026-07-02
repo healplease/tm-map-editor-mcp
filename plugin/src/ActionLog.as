@@ -53,6 +53,13 @@ namespace ActionLog {
         _Push("+", "Placed " + blockName + " @ (" + x + "," + y + "," + z + ") " + dirName);
     }
 
+    void LogPlaceItem(const string&in itemName, vec3 pos) {
+        _Push("+", "Placed item " + itemName + " @ ("
+            + Text::Format("%.1f", pos.x) + ","
+            + Text::Format("%.1f", pos.y) + ","
+            + Text::Format("%.1f", pos.z) + ")");
+    }
+
     void LogRemove(int x, int y, int z) {
         _Push("-", "Removed @ (" + x + "," + y + "," + z + ")");
     }
